@@ -1,3 +1,13 @@
+## [1.14.0](https://github.com/fedecino/custom-nas-os/compare/v1.13.1...v1.14.0) (2026-11-29)
+
+### Features
+
+* gestione dei dischi migliorata nel esplora risorse / implementato l'esecuzione del os con docker ([910d6c7](https://github.com/fedecino/custom-nas-os/commit/910d6c749d84c126114e5454f3be1dc42251e9a4))
+
+### Bug Fixes
+
+* corretto errore angular ([c8e42cc](https://github.com/fedecino/custom-nas-os/commit/c8e42cc96eb4f5077c7bb9cc17f305226e843a1d))
+
 ## [1.13.1](https://github.com/fedecino/custom-nas-os/compare/v1.13.0...v1.13.1) (2026-11-20)
 
 ### Bug Fixes
