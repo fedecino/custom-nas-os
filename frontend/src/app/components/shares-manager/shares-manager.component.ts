@@ -1,8 +1,9 @@
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import {
   ApiService,
+  BlockDevice,
   DirectoryBrowseResponse,
   MountedDisk,
   NasShare,
@@ -10,6 +11,13 @@ import {
   ShareUserPermission,
   SharesResponse,
 } from '../../services/api.service';
+import {
+  DisplayDisk,
+  buildDisplayDisks,
+  diskAccentClasses,
+  formatDiskBytes,
+  usageBarColorClass,
+} from '../../utils/disk-display';
 
 @Component({
   selector: 'app-shares-manager',
@@ -245,19 +253,72 @@ import {
             <div class="grid min-h-0 flex-1 grid-cols-1 sm:grid-cols-12">
               <!-- Quick Disks / Roots Sidebar -->
               <div
-                class="space-y-1.5 overflow-y-auto border-b border-white/10 bg-black/25 p-3 sm:col-span-4 sm:border-b-0 sm:border-r"
+                class="space-y-3 overflow-y-auto border-b border-white/10 bg-black/25 p-3 sm:col-span-4 sm:border-b-0 sm:border-r"
               >
-                <div class="px-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  Dischi & Percorsi Rapidi
+                <div class="space-y-0.5">
+                  <div class="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Cartelle Rapide
+                  </div>
+                  @for (folder of quickFolders; track folder.path) {
+                    <button
+                      type="button"
+                      (click)="navigateTo(folder.path)"
+                      class="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition"
+                      [ngClass]="
+                        browserData()?.currentPath === folder.path
+                          ? 'bg-sky-500/20 font-medium text-sky-200'
+                          : 'text-slate-200 hover:bg-white/10'
+                      "
+                      [title]="folder.path"
+                    >
+                      <span>{{ folder.icon }}</span>
+                      <span class="truncate">{{ folder.label }}</span>
+                    </button>
+                  }
                 </div>
-                @for (root of quickRoots(); track root.path) {
-                  <button
-                    type="button"
-                    (click)="navigateTo(root.path)"
-                    class="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs text-slate-200 hover:bg-white/10"
-                  >
-                    <span class="truncate">💾 {{ root.label }}</span>
-                  </button>
+
+                @if (displayDisks().length > 0) {
+                  <div class="space-y-1.5 border-t border-white/10 pt-3">
+                    <div class="px-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      Dischi e Volumi
+                    </div>
+                    @for (disk of displayDisks(); track disk.mountpoint) {
+                      <button
+                        type="button"
+                        (click)="navigateTo(disk.mountpoint)"
+                        class="w-full rounded-xl border p-2 text-left transition"
+                        [ngClass]="
+                          isPickerDiskActive(disk)
+                            ? 'border-sky-400/40 bg-sky-500/15'
+                            : 'border-white/5 bg-white/[0.03] hover:border-white/15 hover:bg-white/[0.07]'
+                        "
+                        [title]="disk.mountpoint + (disk.model ? ' · ' + disk.model : '')"
+                      >
+                        <div class="flex items-center justify-between gap-1.5">
+                          <span class="truncate text-xs font-medium text-slate-100">
+                            {{ disk.label }}
+                          </span>
+                          <span
+                            class="shrink-0 rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase"
+                            [ngClass]="getDiskAccent(disk.kind).badge"
+                          >
+                            {{ disk.typeBadge }}
+                          </span>
+                        </div>
+                        <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-white/10">
+                          <div
+                            class="h-full rounded-full"
+                            [ngClass]="getUsageBarColor(disk.usedPercent)"
+                            [style.width.%]="disk.usedPercent"
+                          ></div>
+                        </div>
+                        <div class="mt-1 flex justify-between text-[10px] text-slate-400">
+                          <span>{{ formatBytes(disk.availableBytes) }} liberi</span>
+                          <span class="font-mono text-slate-500">{{ disk.usedPercent }}%</span>
+                        </div>
+                      </button>
+                    }
+                  </div>
                 }
               </div>
 
@@ -493,6 +554,16 @@ export class SharesManagerComponent implements OnInit {
   browserData = signal<DirectoryBrowseResponse | null>(null);
   browserError = signal<string | null>(null);
   mountedDisks = signal<MountedDisk[]>([]);
+  blockDevices = signal<BlockDevice[]>([]);
+  readonly displayDisks = computed<DisplayDisk[]>(() =>
+    buildDisplayDisks(this.mountedDisks(), this.blockDevices())
+  );
+  readonly quickFolders = [
+    { label: 'Archivio Dati', path: '/DATA', icon: '🏠' },
+    { label: 'Media', path: '/DATA/Media', icon: '🎬' },
+    { label: 'Condivisioni', path: '/DATA/Shares', icon: '📁' },
+    { label: 'File system (/)', path: '/', icon: '🖥️' },
+  ];
   newFolderName = '';
 
   form = {
@@ -628,29 +699,33 @@ export class SharesManagerComponent implements OnInit {
   openFolderBrowser(): void {
     this.browserOpen.set(true);
     this.api.getStorageDisks().subscribe({
-      next: (res) => this.mountedDisks.set(res.mounts),
+      next: (res) => {
+        this.mountedDisks.set(res.mounts ?? []);
+        this.blockDevices.set(res.blockdevices ?? []);
+      },
       error: () => {},
     });
     this.navigateTo(this.form.path.trim() || '/DATA');
   }
 
-  quickRoots(): Array<{ label: string; path: string }> {
-    const base = [
-      { label: '/DATA', path: '/DATA' },
-      { label: '/DATA/Disks', path: '/DATA/Disks' },
-      { label: '/DATA/Media', path: '/DATA/Media' },
-      { label: '/DATA/Shares', path: '/DATA/Shares' },
-      { label: '/mnt', path: '/mnt' },
-      { label: 'Root (/)', path: '/' },
-    ];
-    const seen = new Set(base.map((b) => b.path));
-    for (const m of this.mountedDisks()) {
-      if (!seen.has(m.mountpoint) && m.mountpoint !== '/boot/efi') {
-        seen.add(m.mountpoint);
-        base.push({ label: m.mountpoint, path: m.mountpoint });
-      }
-    }
-    return base;
+  isPickerDiskActive(disk: DisplayDisk): boolean {
+    const cur = this.browserData()?.currentPath;
+    if (!cur) return false;
+    return disk.mountpoint === '/'
+      ? cur === '/'
+      : cur === disk.mountpoint || cur.startsWith(`${disk.mountpoint}/`);
+  }
+
+  getDiskAccent(kind: DisplayDisk['kind']): { bg: string; text: string; badge: string } {
+    return diskAccentClasses(kind);
+  }
+
+  getUsageBarColor(usedPercent: number): string {
+    return usageBarColorClass(usedPercent);
+  }
+
+  formatBytes(bytes: number): string {
+    return formatDiskBytes(bytes);
   }
 
   navigateTo(dirPath: string): void {

@@ -4,6 +4,7 @@ import {
   HostListener,
   OnInit,
   ViewChild,
+  computed,
   inject,
   signal,
 } from '@angular/core';
@@ -11,13 +12,41 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { forkJoin } from 'rxjs';
-import { ApiService, FileEntry, MountedDisk, NetworkMountEntry } from '../../services/api.service';
+import {
+  ApiService,
+  BlockDevice,
+  FileEntry,
+  MountedDisk,
+  NetworkMountEntry,
+} from '../../services/api.service';
 import { DialogService } from '../../services/dialog.service';
+import {
+  DisplayDisk,
+  DisplayNetworkDrive,
+  buildDisplayDisks,
+  buildDisplayNetworkDrives,
+  diskAccentClasses,
+  findActiveDiskForPath,
+  formatDiskBytes,
+  usageBarColorClass,
+} from '../../utils/disk-display';
 
 interface ContextMenuState {
   x: number;
   y: number;
   item: FileEntry | null;
+}
+
+interface QuickFolder {
+  label: string;
+  path: string;
+  icon: string;
+  subtitle?: string;
+}
+
+interface BreadcrumbSegment {
+  label: string;
+  path: string;
 }
 
 @Component({
@@ -32,7 +61,7 @@ interface ContextMenuState {
       (drop)="onDrop($event)"
     >
       <!-- Drag & Drop Overlay -->
-      @if (dragActive()) {
+      @if (dragActive() && viewMode() === 'files') {
         <div
           class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-sky-950/80 backdrop-blur-sm"
         >
@@ -51,14 +80,84 @@ interface ContextMenuState {
       }
 
       <!-- Top Bar -->
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 class="text-lg font-semibold text-white">Files (File Manager)</h2>
-          <p class="font-mono text-xs text-sky-300">{{ currentPath() }}</p>
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div class="min-w-0 flex-1 space-y-1.5">
+          <div class="flex flex-wrap items-center gap-2.5">
+            <h2 class="text-lg font-semibold text-white">Esplora Risorse</h2>
+            @if (viewMode() === 'files') {
+              @if (activeNetworkDrive(); as netDrive) {
+                <span
+                  class="inline-flex items-center gap-1.5 rounded-full border border-cyan-400/25 bg-cyan-500/10 px-2.5 py-0.5 text-[11px] font-medium text-cyan-200"
+                >
+                  <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
+                  {{ netDrive.entry.name }} · {{ netDrive.entry.protocol.toUpperCase() }}
+                  @if (netDrive.usage) {
+                    <span class="text-cyan-300/80">
+                      · {{ formatBytes(netDrive.usage.availableBytes) }} liberi
+                    </span>
+                  }
+                </span>
+              } @else if (activeDisk(); as disk) {
+                <span
+                  class="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 text-[11px] text-slate-300"
+                  [title]="disk.mountpoint + ' (' + disk.device + ')'"
+                >
+                  <span class="font-medium text-sky-300">{{ disk.label }}</span>
+                  <span class="text-slate-500">·</span>
+                  <span>{{ formatBytes(disk.availableBytes) }} liberi</span>
+                </span>
+              }
+            }
+          </div>
+
+          <!-- Interactive Breadcrumb Bar -->
+          <div
+            class="flex flex-wrap items-center gap-1 rounded-xl border border-white/10 bg-black/25 px-2.5 py-1.5 text-xs"
+            [title]="viewMode() === 'disks' ? 'Panoramica Dischi e Risorse' : currentPath()"
+          >
+            @if (isAdmin()) {
+              <button
+                type="button"
+                (click)="openDisksOverview()"
+                class="inline-flex items-center gap-1.5 rounded-lg px-2 py-0.5 transition"
+                [ngClass]="
+                  viewMode() === 'disks'
+                    ? 'bg-sky-500/20 font-medium text-sky-200'
+                    : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                "
+              >
+                <svg class="h-3.5 w-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M4 6a2 2 0 012-2h12a2 2 0 012 2v4a2 2 0 01-2 2H6a2 2 0 01-2-2V6zm0 10a2 2 0 012-2h12a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2z" />
+                </svg>
+                <span>Questo NAS</span>
+              </button>
+            }
+
+            @if (viewMode() === 'files') {
+              @for (seg of breadcrumbs(); track seg.path; let isFirst = $first; let isLast = $last) {
+                @if (isAdmin() || !isFirst) {
+                  <span class="text-slate-600">›</span>
+                }
+                <button
+                  type="button"
+                  (click)="openDir(seg.path)"
+                  class="max-w-[180px] truncate rounded-lg px-2 py-0.5 transition"
+                  [ngClass]="
+                    isLast
+                      ? 'bg-white/10 font-medium text-white'
+                      : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                  "
+                  [title]="seg.path"
+                >
+                  {{ seg.label }}
+                </button>
+              }
+            }
+          </div>
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-          @if (clipboard(); as cb) {
+          @if (viewMode() === 'files' && clipboard(); as cb) {
             <button
               type="button"
               (click)="pasteInto(currentPath())"
@@ -77,7 +176,7 @@ interface ContextMenuState {
             </button>
           }
 
-          @if (selectedPaths().size > 1) {
+          @if (viewMode() === 'files' && selectedPaths().size > 1) {
             <button
               type="button"
               (click)="deleteSelected()"
@@ -94,7 +193,7 @@ interface ContextMenuState {
             </button>
           }
 
-          @if (parentPath(); as parent) {
+          @if (viewMode() === 'files' && parentPath(); as parent) {
             <button
               type="button"
               (click)="openDir(parent)"
@@ -106,24 +205,26 @@ interface ContextMenuState {
 
           <button
             type="button"
-            (click)="openDir(currentPath())"
+            (click)="refreshView()"
             class="rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10"
           >
             Aggiorna
           </button>
 
-          <label
-            class="cursor-pointer rounded-xl bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400"
-          >
-            Carica File
-            <input
-              #fileInput
-              type="file"
-              multiple
-              class="hidden"
-              (change)="onFileInput($event)"
-            />
-          </label>
+          @if (viewMode() === 'files') {
+            <label
+              class="cursor-pointer rounded-xl bg-sky-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+            >
+              Carica File
+              <input
+                #fileInput
+                type="file"
+                multiple
+                class="hidden"
+                (change)="onFileInput($event)"
+              />
+            </label>
+          }
         </div>
       </div>
 
@@ -155,34 +256,181 @@ interface ContextMenuState {
         </div>
       }
 
-      <!-- Main Split: Quick Roots + Files Area -->
+      <!-- Main Split: Structured Sidebar + Content Area -->
       <div class="grid min-h-0 flex-1 grid-cols-1 gap-4 md:grid-cols-12">
-        <!-- Quick Access Sidebar -->
+        <!-- Structured Sidebar -->
         <div
-          class="space-y-1 overflow-y-auto rounded-2xl border border-white/10 bg-black/25 p-3 md:col-span-3"
+          class="flex flex-col space-y-3 overflow-y-auto rounded-2xl border border-white/10 bg-black/25 p-3 md:col-span-3"
         >
-          <div class="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-            Cartelle & Dischi
-          </div>
-          @for (root of quickRoots(); track root.path) {
+          @if (isAdmin()) {
+            <!-- Overview Entry: Questo NAS -->
             <button
               type="button"
-              (click)="openDir(root.path)"
-              class="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition"
+              (click)="openDisksOverview()"
+              class="flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left text-xs transition"
               [ngClass]="
-                currentPath() === root.path
-                  ? 'bg-sky-500/20 text-sky-200 font-medium'
-                  : 'text-slate-300 hover:bg-white/10'
+                viewMode() === 'disks'
+                  ? 'border-sky-400/40 bg-sky-500/20 font-semibold text-sky-100 shadow-sm'
+                  : 'border-white/10 bg-white/[0.03] font-medium text-slate-200 hover:border-white/20 hover:bg-white/[0.07]'
               "
             >
-              <span>{{ root.icon }}</span>
-              <span class="truncate">{{ root.label }}</span>
+              <span class="flex items-center gap-2 min-w-0">
+                <svg class="h-4 w-4 shrink-0 text-sky-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M4 6a2 2 0 012-2h12a2 2 0 012 2v4a2 2 0 01-2 2H6a2 2 0 01-2-2V6zm0 10a2 2 0 012-2h12a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2z" />
+                </svg>
+                <span class="truncate">Questo NAS</span>
+              </span>
+              <span class="shrink-0 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-medium text-slate-300">
+                {{ displayDisks().length + displayNetworkDrives().length }}
+              </span>
             </button>
           }
 
+          <!-- Quick Folders -->
+          <div class="space-y-0.5">
+            <div class="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              {{ isAdmin() ? 'Accesso Rapido' : 'Le mie Cartelle' }}
+            </div>
+            @for (folder of quickFolders(); track folder.path) {
+              <button
+                type="button"
+                (click)="openDir(folder.path)"
+                class="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition"
+                [ngClass]="
+                  viewMode() === 'files' && currentPath() === folder.path
+                    ? 'bg-sky-500/20 text-sky-200 font-medium'
+                    : 'text-slate-300 hover:bg-white/10'
+                "
+                [title]="folder.path"
+              >
+                <span class="text-sm leading-none">{{ folder.icon }}</span>
+                <span class="truncate">{{ folder.label }}</span>
+              </button>
+            }
+          </div>
+
+          <!-- Local & External Disks (Rich Cards) -->
           @if (isAdmin()) {
-            <div class="pt-3 mt-2 border-t border-white/10 space-y-1">
-              <div class="flex items-center justify-between px-2 pb-1">
+            <div class="space-y-1.5 border-t border-white/10 pt-3">
+              <div class="flex items-center justify-between px-2">
+                <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Dischi e Volumi
+                </span>
+                <button
+                  type="button"
+                  (click)="openDisksOverview()"
+                  class="text-[10px] font-medium text-sky-400 hover:text-sky-300"
+                >
+                  Vedi tutti
+                </button>
+              </div>
+
+              @if (displayDisks().length === 0) {
+                <div class="px-2 py-1.5 text-[11px] text-slate-500">
+                  Nessun disco montato
+                </div>
+              } @else {
+                <div class="space-y-1.5">
+                  @for (disk of displayDisks(); track disk.mountpoint) {
+                    <div
+                      (click)="openDir(disk.mountpoint)"
+                      role="button"
+                      tabindex="0"
+                      (keydown.enter)="openDir(disk.mountpoint)"
+                      class="group cursor-pointer rounded-xl border p-2.5 transition"
+                      [ngClass]="
+                        isDiskActive(disk)
+                          ? 'border-sky-400/40 bg-sky-500/15'
+                          : 'border-white/5 bg-white/[0.03] hover:border-white/15 hover:bg-white/[0.07]'
+                      "
+                      [title]="disk.label + ' — ' + disk.mountpoint + (disk.model ? ' (' + disk.model + ')' : '')"
+                    >
+                      <div class="flex items-center gap-2">
+                        <div
+                          class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+                          [ngClass]="getDiskAccent(disk.kind).bg + ' ' + getDiskAccent(disk.kind).text"
+                        >
+                          @switch (disk.kind) {
+                            @case ('usb') {
+                              <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M8 7h8v10a4 4 0 01-8 0V7zm2-4h4v4h-4V3z" />
+                              </svg>
+                            }
+                            @case ('system') {
+                              <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01" />
+                              </svg>
+                            }
+                            @case ('nvme') {
+                              <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z" />
+                              </svg>
+                            }
+                            @case ('ssd') {
+                              <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z" />
+                              </svg>
+                            }
+                            @default {
+                              <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
+                              </svg>
+                            }
+                          }
+                        </div>
+
+                        <div class="min-w-0 flex-1">
+                          <div class="flex items-center justify-between gap-1">
+                            <span
+                              class="truncate text-xs font-medium"
+                              [ngClass]="isDiskActive(disk) ? 'text-white' : 'text-slate-200'"
+                            >
+                              {{ disk.label }}
+                            </span>
+                            <div class="flex shrink-0 items-center gap-1">
+                              <span
+                                class="rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase"
+                                [ngClass]="getDiskAccent(disk.kind).badge"
+                              >
+                                {{ disk.typeBadge }}
+                              </span>
+                              @if (disk.canUnmount) {
+                                <button
+                                  type="button"
+                                  (click)="unmountLocalDisk(disk, $event)"
+                                  title="Smonta disco in sicurezza"
+                                  class="rounded p-0.5 text-[11px] text-slate-400 opacity-70 transition hover:bg-rose-500/20 hover:text-rose-300 group-hover:opacity-100"
+                                >
+                                  ⏏
+                                </button>
+                              }
+                            </div>
+                          </div>
+
+                          <!-- Mini Capacity Bar -->
+                          <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-white/10">
+                            <div
+                              class="h-full rounded-full transition-all"
+                              [ngClass]="getUsageBarColor(disk.usedPercent)"
+                              [style.width.%]="disk.usedPercent"
+                            ></div>
+                          </div>
+
+                          <div class="mt-1 flex items-center justify-between text-[10px] text-slate-400">
+                            <span class="truncate">{{ formatBytes(disk.availableBytes) }} liberi</span>
+                            <span class="shrink-0 font-mono text-slate-500">{{ disk.usedPercent }}%</span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  }
+                </div>
+              }
+            </div>
+
+            <!-- Network Drives Section -->
+            <div class="space-y-1.5 border-t border-white/10 pt-3">
+              <div class="flex items-center justify-between px-2">
                 <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
                   Dischi di Rete
                 </span>
@@ -194,120 +442,478 @@ interface ContextMenuState {
                   + Monta
                 </button>
               </div>
-              @for (nm of networkMounts(); track nm.name) {
-                <div class="flex items-center gap-1">
-                  <button
-                    type="button"
-                    (click)="openDir(nm.mountpoint)"
-                    class="flex min-w-0 flex-1 items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition"
-                    [ngClass]="
-                      currentPath() === nm.mountpoint
-                        ? 'bg-sky-500/20 text-sky-200 font-medium'
-                        : 'text-slate-300 hover:bg-white/10'
-                    "
-                  >
-                    <span>🌐</span>
-                    <span class="truncate">{{ nm.name }}</span>
-                  </button>
-                  <button
-                    type="button"
-                    (click)="unmountNetworkDrive(nm)"
-                    title="Smonta disco di rete"
-                    class="rounded-lg p-1 text-[11px] text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
-                  >
-                    ⏏
-                  </button>
+
+              @if (displayNetworkDrives().length === 0) {
+                <button
+                  type="button"
+                  (click)="openNetworkMountModal()"
+                  class="w-full rounded-xl border border-dashed border-white/10 px-2.5 py-2 text-left text-[11px] text-slate-500 transition hover:border-sky-400/30 hover:text-slate-300"
+                >
+                  + Collega cartella SMB / NFS
+                </button>
+              } @else {
+                <div class="space-y-1.5">
+                  @for (nd of displayNetworkDrives(); track nd.entry.name) {
+                    <div
+                      (click)="openDir(nd.entry.mountpoint)"
+                      role="button"
+                      tabindex="0"
+                      (keydown.enter)="openDir(nd.entry.mountpoint)"
+                      class="group cursor-pointer rounded-xl border p-2.5 transition"
+                      [ngClass]="
+                        isNetworkDriveActive(nd)
+                          ? 'border-cyan-400/40 bg-cyan-500/15'
+                          : 'border-white/5 bg-white/[0.03] hover:border-white/15 hover:bg-white/[0.07]'
+                      "
+                      [title]="nd.entry.host + ' · ' + nd.entry.sharePath"
+                    >
+                      <div class="flex items-center gap-2">
+                        <div class="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-cyan-500/15 text-cyan-300">
+                          <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9" />
+                          </svg>
+                          <span
+                            class="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full border border-slate-950"
+                            [ngClass]="nd.entry.mounted ? 'bg-emerald-400' : 'bg-slate-500'"
+                          ></span>
+                        </div>
+
+                        <div class="min-w-0 flex-1">
+                          <div class="flex items-center justify-between gap-1">
+                            <span class="truncate text-xs font-medium text-slate-200">
+                              {{ nd.entry.name }}
+                            </span>
+                            <div class="flex shrink-0 items-center gap-1">
+                              <span class="rounded bg-cyan-500/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-cyan-300">
+                                {{ nd.entry.protocol }}
+                              </span>
+                              <button
+                                type="button"
+                                (click)="unmountNetworkDrive(nd.entry, $event)"
+                                title="Smonta disco di rete"
+                                class="rounded p-0.5 text-[11px] text-slate-400 opacity-70 transition hover:bg-rose-500/20 hover:text-rose-300 group-hover:opacity-100"
+                              >
+                                ⏏
+                              </button>
+                            </div>
+                          </div>
+                          @if (nd.usage) {
+                            <div class="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-white/10">
+                              <div
+                                class="h-full rounded-full transition-all"
+                                [ngClass]="getUsageBarColor(nd.usage.usedPercent)"
+                                [style.width.%]="nd.usage.usedPercent"
+                              ></div>
+                            </div>
+                            <div class="mt-1 flex items-center justify-between text-[10px] text-slate-400">
+                              <span class="truncate">{{ formatBytes(nd.usage.availableBytes) }} liberi</span>
+                              <span class="shrink-0 font-mono text-slate-500">{{ nd.usage.usedPercent }}%</span>
+                            </div>
+                          } @else {
+                            <div class="mt-0.5 truncate text-[10px] text-slate-500">
+                              {{ nd.entry.host }}
+                            </div>
+                          }
+                        </div>
+                      </div>
+                    </div>
+                  }
                 </div>
               }
             </div>
+
+            <!-- Subtle System Root Access -->
+            <div class="mt-auto border-t border-white/10 pt-2">
+              <button
+                type="button"
+                (click)="openDir('/')"
+                class="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-[11px] transition"
+                [ngClass]="
+                  viewMode() === 'files' && currentPath() === '/'
+                    ? 'bg-white/10 font-medium text-white'
+                    : 'text-slate-500 hover:bg-white/5 hover:text-slate-300'
+                "
+              >
+                <span>🖥️</span>
+                <span class="truncate">File system radice (/)</span>
+              </button>
+            </div>
           }
 
-          <div class="mt-4 rounded-xl border border-dashed border-white/15 p-3 text-[11px] text-slate-400">
-            💡 Usa il <strong>tasto destro del mouse</strong> su file, cartelle o spazi vuoti per creare, rinominare, scaricare o eliminare. Trascina file dal PC per caricarli.
+          <div class="rounded-xl border border-dashed border-white/15 p-2.5 text-[11px] text-slate-400">
+            💡 Usa il <strong>tasto destro</strong> per creare, rinominare, scaricare o eliminare. Trascina file dal PC per caricarli.
           </div>
         </div>
 
-        <!-- Files Area (Right-click, Shift+Click, Shift+Arrows, and Mouse Drag Selection) -->
-        <div
-          #filesArea
-          tabindex="0"
-          (keydown)="onFilesKeyDown($event)"
-          (mousedown)="onFilesAreaMouseDown($event)"
-          (contextmenu)="onEmptyContextMenu($event)"
-          class="relative min-h-0 select-none overflow-y-auto rounded-2xl border border-white/10 bg-slate-900/60 focus:border-[#38bdf8]/40 focus:outline-none md:col-span-9"
-        >
-          @if (items().length === 0) {
-            <div class="flex h-full flex-col items-center justify-center py-16 text-center text-xs text-slate-400">
-              <div class="text-3xl">📂</div>
-              <p class="mt-2">
-                Cartella vuota. Fai click destro per creare un file/cartella o trascina qui dei file dal PC.
-              </p>
+        <!-- Main Area: either "Questo NAS" Disks Overview OR Files Browser -->
+        @if (viewMode() === 'disks' && isAdmin()) {
+          <div
+            class="min-h-0 space-y-6 overflow-y-auto rounded-2xl border border-white/10 bg-slate-900/60 p-5 md:col-span-9"
+          >
+            <!-- Summary Header -->
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
+              <div>
+                <h3 class="text-base font-semibold text-white">Questo NAS</h3>
+                <p class="mt-0.5 text-xs text-slate-400">
+                  Scegli un disco o una cartella per esplorare i tuoi file
+                </p>
+              </div>
+              @if (storageTotals(); as tot) {
+                <div class="flex items-center gap-3 rounded-xl border border-white/10 bg-black/30 px-3.5 py-2 text-xs">
+                  <div>
+                    <div class="text-[10px] uppercase tracking-wider text-slate-400">Spazio Totale Libero</div>
+                    <div class="font-semibold text-white">
+                      {{ formatBytes(tot.availableBytes) }}
+                      <span class="font-normal text-slate-400">su {{ formatBytes(tot.sizeBytes) }}</span>
+                    </div>
+                  </div>
+                  <div class="h-7 w-px bg-white/10"></div>
+                  <div class="text-right">
+                    <div class="text-[10px] uppercase tracking-wider text-slate-400">Volumi</div>
+                    <div class="font-semibold text-sky-300">{{ displayDisks().length }}</div>
+                  </div>
+                </div>
+              }
             </div>
-          } @else {
-            <table class="w-full text-left text-xs">
-              <thead class="sticky top-0 border-b border-white/10 bg-slate-950/95 text-[11px] uppercase text-slate-400">
-                <tr>
-                  <th class="w-8 px-3 py-2.5"></th>
-                  <th class="px-4 py-2.5">Nome</th>
-                  <th class="px-4 py-2.5 text-right">Dimensione</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-white/5">
-                @for (item of items(); track item.path; let idx = $index) {
-                  <tr
-                    [attr.data-file-row]="idx"
-                    (click)="onRowClick($event, item, idx)"
-                    (dblclick)="item.isDirectory ? openDir(item.path) : openFilePreview(item)"
-                    (contextmenu)="onItemContextMenu($event, item, idx)"
-                    class="cursor-pointer transition"
-                    [ngClass]="[
-                      isSelected(item.path)
-                        ? 'bg-[#38bdf8]/15 hover:bg-[#38bdf8]/20'
-                        : 'hover:bg-white/[0.06]',
-                      isCutPath(item.path) ? 'opacity-55' : ''
-                    ]"
-                  >
-                    <td class="px-3 py-2.5 text-center">
-                      <input
-                        type="checkbox"
-                        [checked]="isSelected(item.path)"
-                        (click)="onCheckboxClick($event, item, idx)"
-                        class="h-3.5 w-3.5 rounded border-white/20 bg-black/40 accent-[#38bdf8]"
-                      />
-                    </td>
-                    <td class="px-4 py-2.5">
-                      <div class="flex items-center gap-2.5">
-                        <span>{{ item.isDirectory ? '📁' : '📄' }}</span>
-                        <span
-                          [ngClass]="
-                            item.isDirectory
-                              ? 'font-medium text-white'
-                              : 'text-slate-200'
-                          "
-                        >
-                          {{ item.name }}
-                        </span>
-                      </div>
-                    </td>
-                    <td class="px-4 py-2.5 text-right font-mono text-[11px] text-slate-400">
-                      {{ item.isDirectory ? '—' : formatBytes(item.size) }}
-                    </td>
-                  </tr>
-                }
-              </tbody>
-            </table>
-          }
 
-          @if (selectionBox(); as box) {
-            <div
-              class="pointer-events-none fixed z-40 rounded border border-[#38bdf8] bg-[#38bdf8]/15"
-              [style.left.px]="box.left"
-              [style.top.px]="box.top"
-              [style.width.px]="box.width"
-              [style.height.px]="box.height"
-            ></div>
-          }
-        </div>
+            <!-- Quick Folders Strip -->
+            <div class="space-y-2.5">
+              <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Cartelle Principali
+              </div>
+              <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+                @for (folder of quickFolders(); track folder.path) {
+                  <button
+                    type="button"
+                    (click)="openDir(folder.path)"
+                    class="flex items-center gap-2.5 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2.5 text-left transition hover:border-sky-400/35 hover:bg-white/[0.07]"
+                  >
+                    <span class="text-lg leading-none">{{ folder.icon }}</span>
+                    <div class="min-w-0">
+                      <div class="truncate text-xs font-medium text-white">{{ folder.label }}</div>
+                      <div class="truncate text-[10px] text-slate-400">{{ folder.subtitle || folder.path }}</div>
+                    </div>
+                  </button>
+                }
+              </div>
+            </div>
+
+            <!-- Local & External Disks Grid -->
+            <div class="space-y-3">
+              <div class="flex items-center justify-between">
+                <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Dischi Locali ed Esterni ({{ displayDisks().length }})
+                </span>
+              </div>
+
+              @if (displayDisks().length === 0) {
+                <div class="rounded-2xl border border-dashed border-white/15 py-10 text-center text-xs text-slate-400">
+                  Nessun disco montato rilevato.
+                </div>
+              } @else {
+                <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                  @for (disk of displayDisks(); track disk.mountpoint) {
+                    <div
+                      (click)="openDir(disk.mountpoint)"
+                      role="button"
+                      tabindex="0"
+                      (keydown.enter)="openDir(disk.mountpoint)"
+                      class="group relative flex cursor-pointer flex-col justify-between rounded-2xl border border-white/10 bg-slate-950/60 p-4 transition hover:border-sky-400/40 hover:bg-slate-900/90 hover:shadow-lg"
+                    >
+                      <div class="flex items-start gap-3">
+                        <div
+                          class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
+                          [ngClass]="getDiskAccent(disk.kind).bg + ' ' + getDiskAccent(disk.kind).text"
+                        >
+                          @switch (disk.kind) {
+                            @case ('usb') {
+                              <svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M8 7h8v10a4 4 0 01-8 0V7zm2-4h4v4h-4V3z" />
+                              </svg>
+                            }
+                            @case ('system') {
+                              <svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01" />
+                              </svg>
+                            }
+                            @case ('nvme') {
+                              <svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z" />
+                              </svg>
+                            }
+                            @case ('ssd') {
+                              <svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2zM9 9h6v6H9V9z" />
+                              </svg>
+                            }
+                            @default {
+                              <svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                                <path stroke-linecap="round" stroke-linejoin="round" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4" />
+                              </svg>
+                            }
+                          }
+                        </div>
+
+                        <div class="min-w-0 flex-1">
+                          <div class="flex items-start justify-between gap-2">
+                            <h4 class="truncate text-sm font-semibold text-white group-hover:text-sky-200">
+                              {{ disk.label }}
+                            </h4>
+                            @if (disk.canUnmount) {
+                              <button
+                                type="button"
+                                (click)="unmountLocalDisk(disk, $event)"
+                                title="Smonta disco in sicurezza"
+                                class="shrink-0 rounded-lg border border-white/10 bg-white/5 px-1.5 py-0.5 text-[11px] text-slate-300 transition hover:border-rose-400/40 hover:bg-rose-500/20 hover:text-rose-200"
+                              >
+                                ⏏
+                              </button>
+                            }
+                          </div>
+
+                          <div class="mt-1 flex flex-wrap items-center gap-1.5">
+                            <span
+                              class="rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase"
+                              [ngClass]="getDiskAccent(disk.kind).badge"
+                            >
+                              {{ disk.typeBadge }}
+                            </span>
+                            @if (disk.fsType) {
+                              <span class="rounded-md bg-white/5 px-1.5 py-0.5 text-[10px] text-slate-400">
+                                {{ disk.fsType }}
+                              </span>
+                            }
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="mt-3 truncate text-[11px] text-slate-500" [title]="disk.mountpoint + ' · ' + disk.device">
+                        {{ disk.model || disk.mountpoint }}
+                      </div>
+
+                      <div class="mt-3">
+                        <div class="h-2 w-full overflow-hidden rounded-full bg-white/10">
+                          <div
+                            class="h-full rounded-full transition-all duration-300"
+                            [ngClass]="getUsageBarColor(disk.usedPercent)"
+                            [style.width.%]="disk.usedPercent"
+                          ></div>
+                        </div>
+                        <div class="mt-2 flex items-baseline justify-between gap-2 text-[11px]">
+                          <span class="text-slate-300">
+                            <strong class="font-semibold text-white">{{ formatBytes(disk.availableBytes) }}</strong>
+                            liberi su {{ formatBytes(disk.sizeBytes) }}
+                          </span>
+                          <span class="shrink-0 font-mono text-[10px] text-slate-400">
+                            {{ disk.usedPercent }}%
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  }
+                </div>
+              }
+            </div>
+
+            <!-- Network Drives Grid -->
+            <div class="space-y-3">
+              <div class="flex items-center justify-between">
+                <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Dischi di Rete ({{ displayNetworkDrives().length }})
+                </span>
+                <button
+                  type="button"
+                  (click)="openNetworkMountModal()"
+                  class="rounded-lg bg-[#38bdf8]/15 px-2.5 py-1 text-[11px] font-semibold text-[#38bdf8] hover:bg-[#38bdf8]/25"
+                >
+                  + Monta Disco di Rete
+                </button>
+              </div>
+
+              @if (displayNetworkDrives().length === 0) {
+                <button
+                  type="button"
+                  (click)="openNetworkMountModal()"
+                  class="flex w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-white/15 bg-white/[0.02] py-6 text-xs text-slate-400 transition hover:border-cyan-400/40 hover:bg-cyan-500/5 hover:text-cyan-200"
+                >
+                  <span>🌐</span>
+                  <span>Collega una cartella condivisa SMB o NFS da un altro NAS o PC</span>
+                </button>
+              } @else {
+                <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                  @for (nd of displayNetworkDrives(); track nd.entry.name) {
+                    <div
+                      (click)="openDir(nd.entry.mountpoint)"
+                      role="button"
+                      tabindex="0"
+                      (keydown.enter)="openDir(nd.entry.mountpoint)"
+                      class="group flex cursor-pointer flex-col justify-between rounded-2xl border border-white/10 bg-slate-950/60 p-4 transition hover:border-cyan-400/40 hover:bg-slate-900/90"
+                    >
+                      <div class="flex items-start gap-3">
+                        <div class="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-300">
+                          <svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3m9 9a9 9 0 01-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9" />
+                          </svg>
+                          <span
+                            class="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-slate-950"
+                            [ngClass]="nd.entry.mounted ? 'bg-emerald-400' : 'bg-slate-500'"
+                          ></span>
+                        </div>
+
+                        <div class="min-w-0 flex-1">
+                          <div class="flex items-start justify-between gap-2">
+                            <h4 class="truncate text-sm font-semibold text-white group-hover:text-cyan-200">
+                              {{ nd.entry.name }}
+                            </h4>
+                            <button
+                              type="button"
+                              (click)="unmountNetworkDrive(nd.entry, $event)"
+                              title="Smonta disco di rete"
+                              class="shrink-0 rounded-lg border border-white/10 bg-white/5 px-1.5 py-0.5 text-[11px] text-slate-300 transition hover:border-rose-400/40 hover:bg-rose-500/20 hover:text-rose-200"
+                            >
+                              ⏏
+                            </button>
+                          </div>
+                          <div class="mt-1 flex items-center gap-1.5">
+                            <span class="rounded-md bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-cyan-300">
+                              {{ nd.entry.protocol }}
+                            </span>
+                            <span
+                              class="text-[10px]"
+                              [ngClass]="nd.entry.mounted ? 'text-emerald-400' : 'text-slate-500'"
+                            >
+                              {{ nd.entry.mounted ? 'Connesso' : 'Offline' }}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="mt-3 truncate font-mono text-[11px] text-slate-500">
+                        {{ nd.entry.host }} · {{ nd.entry.sharePath }}
+                      </div>
+
+                      @if (nd.usage) {
+                        <div class="mt-3">
+                          <div class="h-2 w-full overflow-hidden rounded-full bg-white/10">
+                            <div
+                              class="h-full rounded-full transition-all"
+                              [ngClass]="getUsageBarColor(nd.usage.usedPercent)"
+                              [style.width.%]="nd.usage.usedPercent"
+                            ></div>
+                          </div>
+                          <div class="mt-2 flex items-baseline justify-between gap-2 text-[11px]">
+                            <span class="text-slate-300">
+                              <strong class="font-semibold text-white">{{ formatBytes(nd.usage.availableBytes) }}</strong>
+                              liberi su {{ formatBytes(nd.usage.sizeBytes) }}
+                            </span>
+                            <span class="shrink-0 font-mono text-[10px] text-slate-400">
+                              {{ nd.usage.usedPercent }}%
+                            </span>
+                          </div>
+                        </div>
+                      }
+                    </div>
+                  }
+                </div>
+              }
+            </div>
+          </div>
+        } @else {
+          <!-- Files Area (Right-click, Shift+Click, Shift+Arrows, and Mouse Drag Selection) -->
+          <div
+            #filesArea
+            tabindex="0"
+            (keydown)="onFilesKeyDown($event)"
+            (mousedown)="onFilesAreaMouseDown($event)"
+            (contextmenu)="onEmptyContextMenu($event)"
+            class="relative min-h-0 select-none overflow-y-auto rounded-2xl border border-white/10 bg-slate-900/60 focus:border-[#38bdf8]/40 focus:outline-none md:col-span-9"
+          >
+            @if (isAdmin() && currentPath() === '/DATA/Disks') {
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-sky-500/10 px-4 py-2 text-xs text-sky-200">
+                <span>Stai visualizzando i punti di mount dei dischi esterni.</span>
+                <button
+                  type="button"
+                  (click)="openDisksOverview()"
+                  class="rounded-lg bg-sky-500/20 px-2.5 py-1 text-[11px] font-semibold text-sky-100 hover:bg-sky-500/35"
+                >
+                  Apri vista grafica Dischi →
+                </button>
+              </div>
+            }
+
+            @if (items().length === 0) {
+              <div class="flex h-full flex-col items-center justify-center py-16 text-center text-xs text-slate-400">
+                <div class="text-3xl">📂</div>
+                <p class="mt-2">
+                  Cartella vuota. Fai click destro per creare un file/cartella o trascina qui dei file dal PC.
+                </p>
+              </div>
+            } @else {
+              <table class="w-full text-left text-xs">
+                <thead class="sticky top-0 border-b border-white/10 bg-slate-950/95 text-[11px] uppercase text-slate-400">
+                  <tr>
+                    <th class="w-8 px-3 py-2.5"></th>
+                    <th class="px-4 py-2.5">Nome</th>
+                    <th class="px-4 py-2.5 text-right">Dimensione</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-white/5">
+                  @for (item of items(); track item.path; let idx = $index) {
+                    <tr
+                      [attr.data-file-row]="idx"
+                      (click)="onRowClick($event, item, idx)"
+                      (dblclick)="item.isDirectory ? openDir(item.path) : openFilePreview(item)"
+                      (contextmenu)="onItemContextMenu($event, item, idx)"
+                      class="cursor-pointer transition"
+                      [ngClass]="[
+                        isSelected(item.path)
+                          ? 'bg-[#38bdf8]/15 hover:bg-[#38bdf8]/20'
+                          : 'hover:bg-white/[0.06]',
+                        isCutPath(item.path) ? 'opacity-55' : ''
+                      ]"
+                    >
+                      <td class="px-3 py-2.5 text-center">
+                        <input
+                          type="checkbox"
+                          [checked]="isSelected(item.path)"
+                          (click)="onCheckboxClick($event, item, idx)"
+                          class="h-3.5 w-3.5 rounded border-white/20 bg-black/40 accent-[#38bdf8]"
+                        />
+                      </td>
+                      <td class="px-4 py-2.5">
+                        <div class="flex items-center gap-2.5">
+                          <span>{{ item.isDirectory ? '📁' : '📄' }}</span>
+                          <span
+                            [ngClass]="
+                              item.isDirectory
+                                ? 'font-medium text-white'
+                                : 'text-slate-200'
+                            "
+                          >
+                            {{ item.name }}
+                          </span>
+                        </div>
+                      </td>
+                      <td class="px-4 py-2.5 text-right font-mono text-[11px] text-slate-400">
+                        {{ item.isDirectory ? '—' : formatBytes(item.size) }}
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            }
+
+            @if (selectionBox(); as box) {
+              <div
+                class="pointer-events-none fixed z-40 rounded border border-[#38bdf8] bg-[#38bdf8]/15"
+                [style.left.px]="box.left"
+                [style.top.px]="box.top"
+                [style.width.px]="box.width"
+                [style.height.px]="box.height"
+              ></div>
+            }
+          </div>
+        }
       </div>
 
       <!-- Context Menu (Right Click) -->
@@ -817,7 +1423,110 @@ export class FileManagerComponent implements OnInit {
   parentPath = signal<string | null>('/');
   items = signal<FileEntry[]>([]);
   mountedDisks = signal<MountedDisk[]>([]);
+  blockDevices = signal<BlockDevice[]>([]);
   networkMounts = signal<NetworkMountEntry[]>([]);
+  viewMode = signal<'files' | 'disks'>('disks');
+
+  readonly displayDisks = computed<DisplayDisk[]>(() =>
+    buildDisplayDisks(this.mountedDisks(), this.blockDevices(), this.networkMounts())
+  );
+
+  readonly displayNetworkDrives = computed<DisplayNetworkDrive[]>(() =>
+    buildDisplayNetworkDrives(this.networkMounts(), this.mountedDisks())
+  );
+
+  readonly activeDisk = computed<DisplayDisk | null>(() =>
+    findActiveDiskForPath(this.currentPath(), this.displayDisks())
+  );
+
+  readonly activeNetworkDrive = computed<DisplayNetworkDrive | null>(() => {
+    const cur = this.currentPath();
+    let best: DisplayNetworkDrive | null = null;
+    for (const nd of this.displayNetworkDrives()) {
+      const mp = nd.entry.mountpoint;
+      if (cur === mp || cur.startsWith(`${mp}/`)) {
+        if (!best || mp.length > best.entry.mountpoint.length) {
+          best = nd;
+        }
+      }
+    }
+    return best;
+  });
+
+  readonly storageTotals = computed<{
+    sizeBytes: number;
+    usedBytes: number;
+    availableBytes: number;
+  } | null>(() => {
+    const disks = this.displayDisks();
+    if (disks.length === 0) return null;
+    const seenDevices = new Set<string>();
+    let sizeBytes = 0;
+    let usedBytes = 0;
+    let availableBytes = 0;
+    for (const d of disks) {
+      if (seenDevices.has(d.device)) continue;
+      seenDevices.add(d.device);
+      sizeBytes += d.sizeBytes;
+      usedBytes += d.usedBytes;
+      availableBytes += d.availableBytes;
+    }
+    return { sizeBytes, usedBytes, availableBytes };
+  });
+
+  readonly quickFolders = computed<QuickFolder[]>(() => {
+    if (!this.isAdmin()) {
+      return this.allowedRoots().map((r, idx) => ({
+        label: idx === 0 ? 'La mia Home' : `${r.label}${r.mode === 'ro' ? ' (RO)' : ''}`,
+        path: r.path,
+        icon: idx === 0 ? '🏠' : '🔗',
+      }));
+    }
+    return [
+      { label: 'La mia Home', path: this.userHomePath(), icon: '👤', subtitle: 'Cartella personale' },
+      { label: 'Archivio Dati', path: '/DATA', icon: '🏠', subtitle: '/DATA' },
+      { label: 'Media', path: '/DATA/Media', icon: '🎬', subtitle: 'Video, foto, musica' },
+      { label: 'Condivisioni', path: '/DATA/Shares', icon: '📁', subtitle: 'Cartelle condivise' },
+      { label: 'AppData', path: '/DATA/AppData', icon: '🐳', subtitle: 'Dati applicazioni' },
+    ];
+  });
+
+  readonly breadcrumbs = computed<BreadcrumbSegment[]>(() => {
+    const cur = this.currentPath();
+    if (!cur) return [];
+
+    // Anchor to network drive if browsing inside one
+    const netDrive = this.activeNetworkDrive();
+    if (netDrive) {
+      return this.buildSegmentsFromAnchor(cur, netDrive.entry.mountpoint, netDrive.entry.name);
+    }
+
+    // Non-admin: anchor to matching allowed root
+    if (!this.isAdmin()) {
+      const matched = this.allowedRoots().find(
+        (r) => cur === r.path || cur.startsWith(`${r.path}/`)
+      );
+      if (matched) {
+        const idx = this.allowedRoots().indexOf(matched);
+        const anchorLabel = idx === 0 ? 'La mia Home' : matched.label;
+        return this.buildSegmentsFromAnchor(cur, matched.path, anchorLabel);
+      }
+    }
+
+    // Anchor to specific mounted disk (if not root '/')
+    const disk = this.activeDisk();
+    if (disk && disk.mountpoint !== '/') {
+      return this.buildSegmentsFromAnchor(cur, disk.mountpoint, disk.label);
+    }
+
+    // Anchor /DATA nicely if inside /DATA
+    if (cur === '/DATA' || cur.startsWith('/DATA/')) {
+      return this.buildSegmentsFromAnchor(cur, '/DATA', 'Archivio Dati');
+    }
+
+    // Fallback to filesystem root
+    return this.buildSegmentsFromAnchor(cur, '/', 'Sistema (/)');
+  });
   netMountModalOpen = signal(false);
   mountingNetDrive = signal(false);
   netMountError = signal<string | null>(null);
@@ -1135,26 +1844,124 @@ export class FileManagerComponent implements OnInit {
         this.userHomePath.set(ctx.homePath);
         this.allowedRoots.set(ctx.allowedRoots ?? []);
         if (ctx.isAdmin) {
-          this.api.getStorageDisks().subscribe({
-            next: (res) => this.mountedDisks.set(res.mounts),
-            error: () => {},
-          });
+          this.loadDisks();
           this.loadNetworkMounts();
-          this.openDir('/DATA');
+          this.viewMode.set('disks');
         } else {
+          this.viewMode.set('files');
           this.openDir(ctx.homePath);
         }
       },
       error: () => {
+        this.viewMode.set('files');
         this.openDir('/DATA');
       },
     });
   }
 
-    onItemContextMenu(event: MouseEvent, item: FileEntry, idx: number): void {
-      event.preventDefault();
-      event.stopPropagation();
-      if(!this.selectedPaths().has(item.path)) {
+  loadDisks(): void {
+    this.api.getStorageDisks().subscribe({
+      next: (res) => {
+        this.mountedDisks.set(res.mounts ?? []);
+        this.blockDevices.set(res.blockdevices ?? []);
+      },
+      error: () => {},
+    });
+  }
+
+  openDisksOverview(): void {
+    if (!this.isAdmin()) return;
+    this.clearSelection();
+    this.contextMenu.set(null);
+    this.viewMode.set('disks');
+    this.loadDisks();
+    this.loadNetworkMounts();
+  }
+
+  refreshView(): void {
+    if (this.isAdmin()) {
+      this.loadDisks();
+      this.loadNetworkMounts();
+    }
+    if (this.viewMode() === 'files') {
+      this.openDir(this.currentPath());
+    }
+  }
+
+  isDiskActive(disk: DisplayDisk): boolean {
+    if (this.viewMode() !== 'files') return false;
+    if (this.activeNetworkDrive()) return false;
+    return this.activeDisk()?.mountpoint === disk.mountpoint;
+  }
+
+  isNetworkDriveActive(nd: DisplayNetworkDrive): boolean {
+    if (this.viewMode() !== 'files') return false;
+    return this.activeNetworkDrive()?.entry.mountpoint === nd.entry.mountpoint;
+  }
+
+  getDiskAccent(kind: DisplayDisk['kind']): { bg: string; text: string; badge: string } {
+    return diskAccentClasses(kind);
+  }
+
+  getUsageBarColor(usedPercent: number): string {
+    return usageBarColorClass(usedPercent);
+  }
+
+  private buildSegmentsFromAnchor(
+    fullPath: string,
+    anchorPath: string,
+    anchorLabel: string
+  ): BreadcrumbSegment[] {
+    const segments: BreadcrumbSegment[] = [{ label: anchorLabel, path: anchorPath }];
+    if (fullPath === anchorPath) return segments;
+
+    const relative =
+      anchorPath === '/'
+        ? fullPath.replace(/^\/+/, '')
+        : fullPath.slice(anchorPath.length).replace(/^\/+/, '');
+
+    if (!relative) return segments;
+
+    let acc = anchorPath === '/' ? '' : anchorPath;
+    for (const part of relative.split('/').filter(Boolean)) {
+      acc = `${acc}/${part}`;
+      segments.push({ label: part, path: acc });
+    }
+    return segments;
+  }
+
+  async unmountLocalDisk(disk: DisplayDisk, event?: Event): Promise<void> {
+    event?.stopPropagation();
+    const ok = await this.dialog.confirm(
+      `Smontare in sicurezza il disco "${disk.label}" (${disk.mountpoint})? Assicurati che nessun file sia in uso.`,
+      { title: 'Smonta Disco', confirmText: 'Smonta', danger: true }
+    );
+    if (!ok) return;
+
+    this.api.unmountDisk(disk.mountpoint).subscribe({
+      next: () => {
+        this.feedbackOk.set(true);
+        this.feedback.set(`Disco "${disk.label}" smontato in sicurezza`);
+        this.loadDisks();
+        if (
+          this.viewMode() === 'files' &&
+          (this.currentPath() === disk.mountpoint ||
+            this.currentPath().startsWith(`${disk.mountpoint}/`))
+        ) {
+          this.openDisksOverview();
+        }
+      },
+      error: (err) => {
+        this.feedbackOk.set(false);
+        this.feedback.set(err?.error?.error ?? 'Errore durante lo smontaggio del disco');
+      },
+    });
+  }
+
+  onItemContextMenu(event: MouseEvent, item: FileEntry, idx: number): void {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!this.selectedPaths().has(item.path)) {
       this.selectedPaths.set(new Set([item.path]));
       this.anchorIndex.set(idx);
       this.focusIndex.set(idx);
@@ -1174,37 +1981,10 @@ export class FileManagerComponent implements OnInit {
     this.contextMenu.set({ x, y, item });
   }
 
-  quickRoots(): Array<{ label: string; path: string; icon: string }> {
-    if (!this.isAdmin()) {
-      return this.allowedRoots().map((r, idx) => ({
-        label: idx === 0 ? `La mia Home` : `${r.label}${r.mode === 'ro' ? ' (RO)' : ''}`,
-        path: r.path,
-        icon: idx === 0 ? '🏠' : '🔗',
-      }));
-    }
-
-    const base = [
-      { label: 'La mia Home', path: this.userHomePath(), icon: '👤' },
-      { label: '/DATA', path: '/DATA', icon: '🏠' },
-      { label: 'Media', path: '/DATA/Media', icon: '🎬' },
-      { label: 'Shares', path: '/DATA/Shares', icon: '📁' },
-      { label: 'Disks', path: '/DATA/Disks', icon: '💾' },
-      { label: 'AppData', path: '/DATA/AppData', icon: '🐳' },
-      { label: 'Root (/)', path: '/', icon: '🖥️' },
-    ];
-    const seen = new Set(base.map((b) => b.path));
-    for (const m of this.mountedDisks()) {
-      if (!seen.has(m.mountpoint) && m.mountpoint !== '/boot/efi') {
-        seen.add(m.mountpoint);
-        base.push({ label: m.mountpoint, path: m.mountpoint, icon: '💽' });
-      }
-    }
-    return base;
-  }
-
   openDir(dirPath: string): void {
     this.api.listFiles(dirPath).subscribe({
       next: (res) => {
+        this.viewMode.set('files');
         this.feedback.set(null);
         this.clearSelection();
         this.currentPath.set(res.currentPath);
@@ -1371,6 +2151,7 @@ export class FileManagerComponent implements OnInit {
         this.netMountForm.name = '';
         this.netMountForm.sharePath = '';
         this.netMountForm.password = '';
+        this.loadDisks();
         this.loadNetworkMounts();
         this.openDir(res.mount.mountpoint);
       },
@@ -1381,7 +2162,8 @@ export class FileManagerComponent implements OnInit {
     });
   }
 
-  async unmountNetworkDrive(nm: NetworkMountEntry): Promise<void> {
+  async unmountNetworkDrive(nm: NetworkMountEntry, event?: Event): Promise<void> {
+    event?.stopPropagation();
     const ok = await this.dialog.confirm(
       `Smontare il disco di rete "${nm.name}" (${nm.mountpoint})?`,
       { title: 'Smonta Disco di Rete', confirmText: 'Smonta', danger: true }
@@ -1391,9 +2173,10 @@ export class FileManagerComponent implements OnInit {
       next: () => {
         this.feedbackOk.set(true);
         this.feedback.set(`Disco di rete "${nm.name}" smontato`);
+        this.loadDisks();
         this.loadNetworkMounts();
-        if (this.currentPath().startsWith(nm.mountpoint)) {
-          this.openDir('/DATA');
+        if (this.viewMode() === 'files' && this.currentPath().startsWith(nm.mountpoint)) {
+          this.openDisksOverview();
         }
       },
       error: (err) => {
@@ -1505,12 +2288,14 @@ export class FileManagerComponent implements OnInit {
   }
 
   onDragOver(event: DragEvent): void {
+    if (this.viewMode() !== 'files') return;
     event.preventDefault();
     event.stopPropagation();
     this.dragActive.set(true);
   }
 
   onDragLeave(event: DragEvent): void {
+    if (this.viewMode() !== 'files') return;
     event.preventDefault();
     event.stopPropagation();
     if (event.currentTarget === event.target) {
@@ -1519,6 +2304,7 @@ export class FileManagerComponent implements OnInit {
   }
 
   onDrop(event: DragEvent): void {
+    if (this.viewMode() !== 'files') return;
     event.preventDefault();
     event.stopPropagation();
     this.dragActive.set(false);
@@ -1558,9 +2344,6 @@ export class FileManagerComponent implements OnInit {
   }
 
   formatBytes(bytes: number): string {
-    if (!bytes || bytes <= 0) return '0 B';
-    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
-    return `${(bytes / Math.pow(1024, i)).toFixed(i >= 2 ? 1 : 0)} ${units[i]}`;
+    return formatDiskBytes(bytes);
   }
 }

@@ -129,6 +129,8 @@ export interface BlockDevice {
   serial: string | null;
   tran: string | null;
   label: string | null;
+  rota?: boolean | number;
+  rm?: boolean | number;
   children?: BlockDevice[];
 }
 
