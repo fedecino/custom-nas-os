@@ -97,15 +97,17 @@ interface BreadcrumbSegment {
                     </span>
                   }
                 </span>
-              } @else if (activeDisk(); as disk) {
-                <span
-                  class="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 text-[11px] text-slate-300"
-                  [title]="disk.mountpoint + ' (' + disk.device + ')'"
-                >
-                  <span class="font-medium text-sky-300">{{ disk.label }}</span>
-                  <span class="text-slate-500">·</span>
-                  <span>{{ formatBytes(disk.availableBytes) }} liberi</span>
-                </span>
+              } @else {
+                @if (activeDisk(); as disk) {
+                  <span
+                    class="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 text-[11px] text-slate-300"
+                    [title]="disk.mountpoint + ' (' + disk.device + ')'"
+                  >
+                    <span class="font-medium text-sky-300">{{ disk.label }}</span>
+                    <span class="text-slate-500">·</span>
+                    <span>{{ formatBytes(disk.availableBytes) }} liberi</span>
+                  </span>
+                }
               }
             }
           </div>
